@@ -263,6 +263,27 @@ describe('GitHub form integration', () => {
     expect(sendMessage).not.toHaveBeenCalledWith(expect.objectContaining({ type: 'fetch' }));
   });
 
+  it('shows a stale snapshot immediately and refreshes it in the background', async () => {
+    const fresh = response();
+    sendMessage.mockImplementation(async (message: { type: string; force?: boolean }) => {
+      if (message.type === 'settings-get') return { ok: true, kind: 'settings', data: { sort: 'activity', scope: 'all', view: 'sorter', type: 'all', language: 'all', visibility: 'all' } };
+      if (message.type === 'fetch') {
+        if (message.force) return fresh;
+        return { ok: true, kind: 'fetch', data: { ...fresh.data, fromCache: true, stale: true } };
+      }
+      return { ok: true, kind: 'operation', data: { done: true } };
+    });
+    app.start();
+    await settle();
+
+    const fetchCalls = sendMessage.mock.calls.filter((call) => (call[0] as { type?: string }).type === 'fetch');
+    expect(fetchCalls).toHaveLength(2);
+    expect((fetchCalls[0][0] as { force?: boolean }).force).toBe(false);
+    expect((fetchCalls[1][0] as { force?: boolean }).force).toBe(true);
+    // The snapshot was rendered before the refresh, so the list is never empty.
+    expect(document.querySelectorAll('[data-grs-list] .grs-repo').length).toBeGreaterThan(0);
+  });
+
   it('keeps native list accessible when fetch fails and ignores a superseded response', async () => {
     let resolveFirst: ((value: unknown) => void) | undefined;
     sendMessage.mockImplementation(async (message: { type: string }) => {

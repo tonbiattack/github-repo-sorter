@@ -5,7 +5,7 @@ import { CHANNEL, parseRequest } from '../shared/protocol';
 import type { FetchData, ProgressMessage } from '../shared/protocol';
 import { createMessageHandler } from './handler';
 import type { SenderInfo } from './handler';
-import { createSettingsStore, createTokenStore } from './storage';
+import { createSettingsStore, createSnapshotStore, createTokenStore } from './storage';
 import type { KeyValueArea } from './storage';
 
 const CACHE_TTL_MS = 5 * 60 * 1000;
@@ -27,6 +27,7 @@ const handler = createMessageHandler({
   fetchAll: fetchAllRepos,
   fetchViewer: ({ token }) => fetchViewer({ token }),
   cache,
+  snapshots: createSnapshotStore(sessionArea),
   settings: createSettingsStore(localArea),
   tokens: createTokenStore(sessionArea, localArea),
   now: Date.now,

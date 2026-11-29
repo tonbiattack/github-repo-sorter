@@ -40,7 +40,7 @@ fields to sort and render the list.
 
 | Data | Where | Lifetime |
 | --- | --- | --- |
-| Repository list (from the API) | Service worker memory | 5 minutes, or until you press "再取得" / the worker stops |
+| Repository list (from the API) | Service worker memory, then chrome.storage.session (memory only) | 5 minutes in memory; the session copy is shown instantly on the next visit and refreshed in the background, and is cleared when the browser closes |
 | Sort order and filters, per owner | `chrome.storage.local` | Until you clear extension data |
 | Access token (default) | `chrome.storage.session` | Until the browser closes |
 | Access token (opt-in only) | `chrome.storage.local` | Until you remove it |

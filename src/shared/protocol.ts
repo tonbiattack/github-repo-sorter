@@ -11,6 +11,12 @@ export interface FetchData {
   readonly repos: Repo[];
   readonly fetchedAt: number;
   readonly fromCache: boolean;
+  /**
+   * True when the data came from the browser-session snapshot and is older than
+   * the normal cache window. The content script shows it immediately and
+   * refreshes in the background.
+   */
+  readonly stale?: boolean;
   readonly pagesFetched: number;
   readonly partial: boolean;
   readonly error: FetchErrorInfo | null;

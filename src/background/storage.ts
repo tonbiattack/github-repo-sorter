@@ -1,5 +1,6 @@
 import type { SorterSettings } from '../shared/settings';
 import { sanitizeSettings } from '../shared/settings';
+import type { FetchData } from '../shared/protocol';
 
 /**
  * Minimal promise-based storage surface, injected so the stores can be tested
@@ -96,5 +97,63 @@ export function createTokenStore(session: KeyValueArea, local?: KeyValueArea): T
     },
 
     isPersistent: readPersistFlag,
+  };
+}
+
+/** One cached listing, with the time it was stored. */
+export interface SnapshotEntry {
+  readonly data: FetchData;
+  readonly storedAt: number;
+}
+
+/**
+ * Last complete listing per cache key, kept in `chrome.storage.session`.
+ *
+ * The service worker is stopped when idle, which drops the in-memory cache, so
+ * every revisit used to refetch every page. Session storage survives worker
+ * restarts but lives in memory only: it is cleared when the browser closes and
+ * never written to disk.
+ */
+export interface SnapshotStore {
+  read(key: string): Promise<SnapshotEntry | null>;
+  write(key: string, data: FetchData, storedAt: number): Promise<void>;
+  clear(): Promise<void>;
+}
+
+export const SNAPSHOTS_KEY = 'grs:snapshots';
+
+function isSnapshotEntry(value: unknown): value is SnapshotEntry {
+  if (value === null || typeof value !== 'object') return false;
+  const record = value as Record<string, unknown>;
+  return (
+    typeof record.storedAt === 'number' &&
+    record.data !== null &&
+    typeof record.data === 'object'
+  );
+}
+
+export function createSnapshotStore(area: KeyValueArea): SnapshotStore {
+  async function readAll(): Promise<Record<string, unknown>> {
+    const stored = await area.get(SNAPSHOTS_KEY);
+    const all = stored[SNAPSHOTS_KEY];
+    return all !== null && typeof all === 'object' ? (all as Record<string, unknown>) : {};
+  }
+
+  return {
+    async read(key: string): Promise<SnapshotEntry | null> {
+      const all = await readAll();
+      const entry = all[key];
+      return isSnapshotEntry(entry) ? entry : null;
+    },
+
+    async write(key: string, data: FetchData, storedAt: number): Promise<void> {
+      const all = await readAll();
+      all[key] = { data, storedAt } satisfies SnapshotEntry;
+      await area.set({ [SNAPSHOTS_KEY]: all });
+    },
+
+    async clear(): Promise<void> {
+      await area.remove(SNAPSHOTS_KEY);
+    },
   };
 }

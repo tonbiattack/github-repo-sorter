@@ -4,7 +4,7 @@ import type { FetchAllOptions, FetchAllResult } from '../src/shared/api';
 import { TtlCache } from '../src/shared/cache';
 import { createMessageHandler } from '../src/background/handler';
 import type { HandlerDeps } from '../src/background/handler';
-import { createSettingsStore, createTokenStore } from '../src/background/storage';
+import { createSettingsStore, createSnapshotStore, createTokenStore } from '../src/background/storage';
 import { CHANNEL } from '../src/shared/protocol';
 import type { FetchData, HandlerResponse, Request } from '../src/shared/protocol';
 import { makeRepo, memoryArea } from './helpers';
@@ -62,10 +62,12 @@ function setup(options: {
   const notifyProgress = vi.fn();
   const openOptions = vi.fn();
 
+  const snapshots = createSnapshotStore(session);
   const deps: HandlerDeps = {
     fetchAll,
     fetchViewer,
     cache,
+    snapshots,
     settings: createSettingsStore(local),
     tokens: createTokenStore(session, local),
     now: () => clock.now,
@@ -74,7 +76,27 @@ function setup(options: {
     openOptions,
   };
 
-  return { handler: createMessageHandler(deps), cache, fetchAll, fetchViewer, session, local, clock, notifyProgress, openOptions, repo };
+  // A fresh handler with an empty in-memory cache models a worker restart: the
+  // session storage survives, the service worker memory does not.
+  const makeHandler = (): ReturnType<typeof createMessageHandler> =>
+    createMessageHandler({
+      ...deps,
+      cache: new TtlCache<FetchData>(5 * 60_000, () => clock.now),
+    });
+
+  return {
+    handler: createMessageHandler(deps),
+    makeHandler,
+    cache,
+    fetchAll,
+    fetchViewer,
+    session,
+    local,
+    clock,
+    notifyProgress,
+    openOptions,
+    repo,
+  };
 }
 
 describe('sender validation', () => {
@@ -484,5 +506,60 @@ describe('authentication management', () => {
       await handler.handle({ channel: CHANNEL, type: 'open-options' }, EXTENSION_PAGE),
     );
     expect(fromExtension.ok).toBe(false);
+  });
+});
+
+describe('session snapshot', () => {
+  it('serves the last listing without refetching after a worker restart', async () => {
+    const { handler, makeHandler, fetchAll } = setup();
+    expectResponse(await handler.handle(fetchRequest(), OWNER_PAGE));
+    expect(fetchAll).toHaveBeenCalledTimes(1);
+
+    const restarted = makeHandler();
+    const second = expectResponse(await restarted.handle(fetchRequest(), OWNER_PAGE));
+
+    expect(fetchAll).toHaveBeenCalledTimes(1);
+    if (second.ok && second.kind === 'fetch') {
+      expect(second.data.fromCache).toBe(true);
+      expect(second.data.stale).toBe(false);
+      expect(second.data.repos).toHaveLength(1);
+    } else {
+      throw new Error('expected a fetch response');
+    }
+  });
+
+  it('marks a snapshot older than the cache window as stale', async () => {
+    const { handler, makeHandler, clock } = setup();
+    expectResponse(await handler.handle(fetchRequest(), OWNER_PAGE));
+
+    clock.now += 6 * 60_000;
+    const restarted = makeHandler();
+    const second = expectResponse(await restarted.handle(fetchRequest(), OWNER_PAGE));
+
+    if (second.ok && second.kind === 'fetch') {
+      expect(second.data.stale).toBe(true);
+    } else {
+      throw new Error('expected a fetch response');
+    }
+  });
+
+  it('drops the snapshot when the token is cleared', async () => {
+    const { handler, session, makeHandler } = setup({ token: TOKEN });
+    expectResponse(await handler.handle(fetchRequest(), OWNER_PAGE));
+    expect(session.data['grs:snapshots']).toBeDefined();
+
+    await handler.handle({ channel: CHANNEL, type: 'auth-clear' }, EXTENSION_PAGE);
+    expect(session.data['grs:snapshots']).toBeUndefined();
+
+    // After the clear the restarted worker must fetch the public listing again,
+    // not serve the old authenticated snapshot.
+    const restarted = makeHandler();
+    const third = expectResponse(await restarted.handle(fetchRequest(), OWNER_PAGE));
+    if (third.ok && third.kind === 'fetch') {
+      expect(third.data.authMode).toBe('public');
+      expect(third.data.fromCache).toBe(false);
+    } else {
+      throw new Error('expected a fetch response');
+    }
   });
 });

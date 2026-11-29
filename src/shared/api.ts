@@ -49,7 +49,7 @@ export interface FetchAllOptions {
   readonly maxWaitMs?: number;
   /**
    * How many listing pages are fetched at once. GitHub exposes the last page in
-   * the Link header, so pages 2..N do not depend on each other. Defaults to 4
+   * the Link header, so pages 2..N do not depend on each other. Defaults to 8
    * and is clamped to 1..8.
    */
   readonly concurrency?: number;
@@ -370,7 +370,7 @@ function toFetchError(error: unknown): FetchErrorInfo {
 }
 
 /** How many listing pages are requested at once by default. */
-const DEFAULT_CONCURRENCY = 4;
+const DEFAULT_CONCURRENCY = 8;
 
 /** Reads the `page` query parameter, or null when it is absent or malformed. */
 function pageNumber(url: string | undefined): number | null {

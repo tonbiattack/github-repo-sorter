@@ -13,7 +13,7 @@ import { t } from '../shared/i18n';
 import { sanitizeSettings } from '../shared/settings';
 import type { SorterSettings } from '../shared/settings';
 import type { AuthMode, FetchErrorInfo } from '../shared/types';
-import type { SettingsStore, TokenStore } from './storage';
+import type { SettingsStore, SnapshotStore, TokenStore } from './storage';
 
 /** Subset of `chrome.runtime.MessageSender` that the handler needs. */
 export interface SenderInfo {
@@ -35,6 +35,8 @@ export interface HandlerDeps {
   readonly fetchAll: (options: FetchAllOptions) => Promise<FetchAllResult>;
   readonly fetchViewer: (options: { token: string; signal?: AbortSignal }) => Promise<Viewer>;
   readonly cache: TtlCache<FetchData>;
+  /** Last complete listing per key, so a worker restart does not refetch. */
+  readonly snapshots?: SnapshotStore;
   readonly settings: SettingsStore;
   readonly tokens: TokenStore;
   readonly now: () => number;
@@ -51,6 +53,8 @@ export interface MessageHandler {
 }
 
 const IDENTITY_TTL_MS = 5 * 60 * 1000;
+/** Snapshot age after which the content script refreshes in the background. */
+const SNAPSHOT_STALE_MS = 5 * 60 * 1000;
 
 function fail(error: FetchErrorInfo): HandlerResponse {
   return { ok: false, error };
@@ -188,6 +192,22 @@ export function createMessageHandler(deps: HandlerDeps): MessageHandler {
       }
     }
 
+    // The worker is stopped when idle, so the in-memory cache is often gone.
+    // Serve the last complete listing from session storage instead of making
+    // the user wait for every page again; the content script refreshes it in
+    // the background when it is stale.
+    if (!request.force && deps.snapshots) {
+      const snapshot = await deps.snapshots.read(key);
+      if (snapshot) {
+        const age = deps.now() - snapshot.storedAt;
+        return {
+          ok: true,
+          kind: 'fetch',
+          data: { ...snapshot.data, fromCache: true, fetchedAt: snapshot.storedAt, stale: age >= SNAPSHOT_STALE_MS },
+        };
+      }
+    }
+
     if (!request.force) {
       const shared = inFlight.get(key);
       if (shared) {
@@ -234,7 +254,10 @@ export function createMessageHandler(deps: HandlerDeps): MessageHandler {
 
       // Only complete listings are cached: partial data must not be served as
       // if it were the full result.
-      if (!result.partial && result.error === null) deps.cache.set(key, data);
+      if (!result.partial && result.error === null) {
+        deps.cache.set(key, data);
+        await deps.snapshots?.write(key, data, data.fetchedAt);
+      }
       return data;
     })();
 
@@ -295,6 +318,7 @@ export function createMessageHandler(deps: HandlerDeps): MessageHandler {
     identities.clear();
     identities.set(token, { viewer, storedAt: deps.now() });
     deps.cache.clear();
+    await deps.snapshots?.clear();
     deps.notifyAuthChanged?.();
     return {
       ok: true,
@@ -311,6 +335,7 @@ export function createMessageHandler(deps: HandlerDeps): MessageHandler {
     await deps.tokens.clear();
     identities.clear();
     deps.cache.clear();
+    await deps.snapshots?.clear();
     deps.notifyAuthChanged?.();
     return operation();
   }
@@ -375,6 +400,7 @@ export function createMessageHandler(deps: HandlerDeps): MessageHandler {
           return fail({ kind: 'forbidden', message: t('forbiddenCacheClear') });
         }
         deps.cache.clear();
+        await deps.snapshots?.clear();
         return operation();
       }
 
