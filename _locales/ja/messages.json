@@ -101,6 +101,12 @@
   "statusFetchedAt": {
     "message": "取得 $1"
   },
+  "rateLimitPublicHint": {
+    "message": "トークンを設定すると上限が 5,000 リクエスト/時に増えます。"
+  },
+  "statusCachedNote": {
+    "message": "前回の取得結果を表示中: $1"
+  },
   "statusCached": {
     "message": "キャッシュ"
   },

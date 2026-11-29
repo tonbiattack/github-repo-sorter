@@ -101,6 +101,12 @@
   "statusFetchedAt": {
     "message": "fetched $1"
   },
+  "rateLimitPublicHint": {
+    "message": "Adding a token raises the limit to 5,000 requests per hour."
+  },
+  "statusCachedNote": {
+    "message": "showing the last result: $1"
+  },
   "statusCached": {
     "message": "cached"
   },

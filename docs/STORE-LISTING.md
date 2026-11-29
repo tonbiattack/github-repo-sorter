@@ -263,7 +263,7 @@ treating creation, forks, and pushes as the same kind of activity.
 - [x] ZIP 直下に `manifest.json`
 - [x] `_locales/en` / `_locales/ja` とアイコン 4 サイズを同梱
 - [x] 実行時不要なファイル（`src`、テスト、スクリーンショット、`node_modules`）が無い
-- [x] `manifest.json` の `version` と `package.json` が一致（0.3.3）
+- [x] `manifest.json` の `version` と `package.json` が一致（0.3.4）
 - [x] `default_locale: en` と `__MSG_*__` が解決されることを実ブラウザで確認
 
 ### 審査リスク
@@ -337,6 +337,25 @@ Large repository lists now load with parallel page requests, so the sorted list 
 
 ```
 Revisits now show the previous list immediately and refresh in the background. Page fetching is more parallel, so the list appears sooner.
+```
+## 更新 0.3.4（2026-11-29）
+
+- 対象: `release/github-repo-sorter-0.3.4.zip`
+- 内容: レート制限や通信エラーで更新に失敗しても、前回の一覧を表示したまま「いつ再取得できるか」を示すようにしました。公開モードで制限に達したときは、トークン設定で上限が 5,000/時になる旨を案内します。権限・データ申告に変更なし。
+- ストア URL: <https://chromewebstore.google.com/detail/github-repo-sorter/kdfckoloaojcpjpabbcjlbiekiafdmom>
+
+「What's new」欄の文案:
+
+日本語:
+
+```
+レート制限や通信エラーで更新できないときも、前回の一覧を表示したまま再取得できる時刻をお知らせします。
+```
+
+英語:
+
+```
+When a refresh is blocked by a rate limit or network error, the previous list stays visible and the extension says when you can retry.
 ```
 ## 未解決事項
 

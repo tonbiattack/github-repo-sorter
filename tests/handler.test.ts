@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { AbortError } from '../src/shared/api';
+import { AbortError, ApiError } from '../src/shared/api';
 import type { FetchAllOptions, FetchAllResult } from '../src/shared/api';
 import { TtlCache } from '../src/shared/cache';
 import { createMessageHandler } from '../src/background/handler';
@@ -561,5 +561,42 @@ describe('session snapshot', () => {
     } else {
       throw new Error('expected a fetch response');
     }
+  });
+});
+
+describe('rate limit fallback', () => {
+  it('keeps the cached listing when a refresh hits the rate limit', async () => {
+    const { handler, fetchAll } = setup();
+    expectResponse(await handler.handle(fetchRequest(), OWNER_PAGE));
+
+    vi.mocked(fetchAll).mockRejectedValueOnce(
+      new ApiError({ kind: 'rate-limit', message: 'slow down', retryAt: 2_000_000 }),
+    );
+
+    const response = expectResponse(
+      await handler.handle(fetchRequest({ force: true, requestId: 'req-rl' }), OWNER_PAGE),
+    );
+    expect(response.ok).toBe(true);
+    if (response.ok && response.kind === 'fetch') {
+      expect(response.data.fromCache).toBe(true);
+      expect(response.data.error?.kind).toBe('rate-limit');
+      expect(response.data.repos).toHaveLength(1);
+    } else {
+      throw new Error('expected a cached fetch response');
+    }
+  });
+
+  it('does not serve a stale listing when the token is rejected', async () => {
+    const { handler, fetchAll } = setup({ token: TOKEN });
+    expectResponse(await handler.handle(fetchRequest(), OWNER_PAGE));
+
+    vi.mocked(fetchAll).mockRejectedValueOnce(
+      new ApiError({ kind: 'auth', message: 'bad token', status: 401 }),
+    );
+
+    const response = expectResponse(
+      await handler.handle(fetchRequest({ force: true, requestId: 'req-auth' }), OWNER_PAGE),
+    );
+    expect(response.ok).toBe(false);
   });
 });
