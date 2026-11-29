@@ -263,13 +263,43 @@ export function createMessageHandler(deps: HandlerDeps): MessageHandler {
 
     inFlight.set(key, task);
 
+    /**
+     * Falls back to the last complete listing when a refresh fails.
+     *
+     * Rate limits, network errors and 5xx responses are transient; blanking the
+     * list and forcing the standard view is worse than showing the previous
+     * result with a note. Auth failures are not transient and must not expose
+     * an older, differently-scoped listing.
+     */
+    const failWithSnapshot = async (error: FetchErrorInfo): Promise<HandlerResponse> => {
+      const transient =
+        error.kind !== 'auth' && error.kind !== 'owner-mismatch' && error.kind !== 'aborted';
+      if (transient && deps.snapshots) {
+        const snapshot = await deps.snapshots.read(key);
+        if (snapshot) {
+          return {
+            ok: true,
+            kind: 'fetch',
+            data: {
+              ...snapshot.data,
+              fromCache: true,
+              fetchedAt: snapshot.storedAt,
+              stale: true,
+              error,
+            },
+          };
+        }
+      }
+      return fail(error);
+    };
+
     try {
       const data = await task;
       if (revision !== authRevision) throw new AbortError();
-      if (data.repos.length === 0 && data.error !== null) return fail(data.error);
+      if (data.repos.length === 0 && data.error !== null) return failWithSnapshot(data.error);
       return { ok: true, kind: 'fetch', data };
     } catch (error) {
-      return fail(toErrorInfo(error));
+      return failWithSnapshot(toErrorInfo(error));
     } finally {
       controllers.delete(request.requestId);
       if (inFlight.get(key) === task) inFlight.delete(key);

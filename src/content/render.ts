@@ -109,7 +109,16 @@ export function renderListContent(state: UiState): ListContent {
   status.append(actionButton(t('refresh'), 'refresh'));
   if (data.error || data.partial) {
     status.classList.add('grs-status--warning');
-    status.append(' ', t('statusPartialNote', data.error?.message ?? ''));
+    // A cached listing plus a failed refresh reads as "showing the last result",
+    // not as a partial listing.
+    status.append(' ', data.error && data.fromCache
+      ? t('statusCachedNote', data.error.message)
+      : t('statusPartialNote', data.error?.message ?? ''));
+    // An unauthenticated listing is limited to 60 requests per hour, which a
+    // few refreshes exhaust; point at the token that raises it to 5,000.
+    if (data.error?.kind === 'rate-limit' && data.authMode === 'public') {
+      status.append(' ', t('rateLimitPublicHint'), ' ', actionButton(t('openOptions'), 'open-options'));
+    }
   }
 
   const body = h('div', { attrs: { 'data-grs-list': '', 'aria-label': t('ariaRepoList') } });

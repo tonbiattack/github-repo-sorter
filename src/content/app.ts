@@ -509,7 +509,11 @@ export class SorterApp {
       this.state.data = response.data;
       this.state.page = 1;
       // A stale snapshot is already on screen: refresh it in the background.
-      if (!options.force && response.data.stale === true) void this.fetch({ force: true, silent: true });
+      // When the snapshot carries an error, the refresh just failed (rate limit,
+      // network); retrying immediately would only fail again.
+      if (!options.force && response.data.stale === true && !response.data.error) {
+        void this.fetch({ force: true, silent: true });
+      }
     } else if (!silent) this.state.error = { kind: 'unknown', message: t('errUnexpectedResponse') };
     if (!silent && this.state.error) this.state.data = null;
     if (this.native && !this.state.error) {
