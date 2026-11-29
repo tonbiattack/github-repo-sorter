@@ -263,7 +263,7 @@ treating creation, forks, and pushes as the same kind of activity.
 - [x] ZIP 直下に `manifest.json`
 - [x] `_locales/en` / `_locales/ja` とアイコン 4 サイズを同梱
 - [x] 実行時不要なファイル（`src`、テスト、スクリーンショット、`node_modules`）が無い
-- [x] `manifest.json` の `version` と `package.json` が一致（0.3.1）
+- [x] `manifest.json` の `version` と `package.json` が一致（0.3.2）
 - [x] `default_locale: en` と `__MSG_*__` が解決されることを実ブラウザで確認
 
 ### 審査リスク
@@ -300,6 +300,25 @@ GitHub のタブ移動や Fork のあとに「送信元のページを検証で�
 Fixed an error after GitHub's in-page tab navigation or a fork: "Could not verify the page that sent the request", including the Retry button.
 ```
 
+## 更新 0.3.2（2026-11-29）
+
+- 対象: `release/github-repo-sorter-0.3.2.zip`
+- 内容: リポジトリが多いアカウントで一覧の取得を並列化し、表示までの待ち時間を短縮。権限・データ申告・プライバシーポリシーに変更なし。
+- ストア URL: <https://chromewebstore.google.com/detail/github-repo-sorter/kdfckoloaojcpjpabbcjlbiekiafdmom>
+
+「What's new」欄の文案:
+
+日本語:
+
+```
+リポジトリが多いアカウントで、一覧の取得を並列化して表示までの待ち時間を短縮しました。
+```
+
+英語:
+
+```
+Large repository lists now load with parallel page requests, so the sorted list appears sooner.
+```
 ## 未解決事項
 
 - プロモ画像（440×280 / 1400×560）は未作成。任意だが、マーキー枠への掲載には必要。

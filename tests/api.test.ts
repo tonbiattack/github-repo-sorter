@@ -459,3 +459,68 @@ describe('sleepWithSignal', () => {
     await expect(waiting).rejects.toBeInstanceOf(AbortError);
   });
 });
+
+describe('fetchAllRepos parallel pages', () => {
+  const base = 'https://api.github.com/users/owner/repos?per_page=100';
+
+  function linkFor(page: number, last: number): string {
+    const parts: string[] = [];
+    if (page > 1) parts.push(`<${base}&page=${page - 1}>; rel="prev"`);
+    if (page < last) parts.push(`<${base}&page=${page + 1}>; rel="next"`);
+    parts.push(`<${base}&page=${last}>; rel="last"`);
+    return parts.join(', ');
+  }
+
+  it('requests the pages named by rel=last concurrently', async () => {
+    let active = 0;
+    let peak = 0;
+    const fetchImpl = async (url: string): Promise<Response> => {
+      active += 1;
+      peak = Math.max(peak, active);
+      await new Promise((resolve) => setTimeout(resolve, 5));
+      const page = Number(new URL(url).searchParams.get('page') ?? '1');
+      active -= 1;
+      return jsonResponse([apiRepo(page)], { headers: { link: linkFor(page, 4) } });
+    };
+
+    const result = await fetchAllRepos({ owner: 'owner', fetchImpl, sleep: noSleep, concurrency: 3 });
+
+    expect(result.pagesFetched).toBe(4);
+    expect(result.partial).toBe(false);
+    expect(result.error).toBeNull();
+    expect(result.repos.map((repo) => repo.id).sort((a, b) => a - b)).toEqual([1, 2, 3, 4]);
+    expect(peak).toBeGreaterThan(1);
+    expect(active).toBe(0);
+  });
+
+  it('keeps the pages that succeeded when one page fails', async () => {
+    const fetchImpl = async (url: string): Promise<Response> => {
+      const page = Number(new URL(url).searchParams.get('page') ?? '1');
+      if (page === 3) return jsonResponse({ message: 'boom' }, { status: 500 });
+      return jsonResponse([apiRepo(page)], { headers: { link: linkFor(page, 4) } });
+    };
+
+    const result = await fetchAllRepos({ owner: 'owner', fetchImpl, sleep: noSleep, maxRetries: 0 });
+
+    expect(result.partial).toBe(true);
+    expect(result.error?.kind).toBe('http');
+    expect(result.repos.map((repo) => repo.id).sort((a, b) => a - b)).toEqual([1, 2, 4]);
+    expect(result.pagesFetched).toBe(3);
+  });
+
+  it('stops at maxPages when rel=last names more pages', async () => {
+    const requested: number[] = [];
+    const fetchImpl = async (url: string): Promise<Response> => {
+      const page = Number(new URL(url).searchParams.get('page') ?? '1');
+      requested.push(page);
+      return jsonResponse([apiRepo(page)], { headers: { link: linkFor(page, 9) } });
+    };
+
+    const result = await fetchAllRepos({ owner: 'owner', fetchImpl, sleep: noSleep, maxPages: 2 });
+
+    expect(result.pagesFetched).toBe(2);
+    expect(result.partial).toBe(true);
+    expect(result.error?.kind).toBe('max-pages');
+    expect(requested.sort((a, b) => a - b)).toEqual([1, 2]);
+  });
+});

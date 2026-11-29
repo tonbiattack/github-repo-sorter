@@ -47,6 +47,12 @@ export interface FetchAllOptions {
   readonly now?: () => number;
   readonly maxRetries?: number;
   readonly maxWaitMs?: number;
+  /**
+   * How many listing pages are fetched at once. GitHub exposes the last page in
+   * the Link header, so pages 2..N do not depend on each other. Defaults to 4
+   * and is clamped to 1..8.
+   */
+  readonly concurrency?: number;
   readonly onPage?: (progress: PageProgress) => void;
 }
 
@@ -363,8 +369,47 @@ function toFetchError(error: unknown): FetchErrorInfo {
   return { kind: 'unknown', message: t('errUnexpectedResponse') };
 }
 
+/** How many listing pages are requested at once by default. */
+const DEFAULT_CONCURRENCY = 4;
+
+/** Reads the `page` query parameter, or null when it is absent or malformed. */
+function pageNumber(url: string | undefined): number | null {
+  if (!url) return null;
+  try {
+    const value = Number(new URL(url).searchParams.get('page'));
+    return Number.isInteger(value) && value > 0 ? value : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Returns `url` with its `page` parameter set to `page`. */
+function withPage(url: string, page: number): string {
+  const next = new URL(url);
+  next.searchParams.set('page', String(page));
+  return next.toString();
+}
+
+/** The error belonging to the earliest page, so messages stay deterministic. */
+function earliestError(errors: Map<number, FetchErrorInfo>): FetchErrorInfo | null {
+  let earliestPage = Number.POSITIVE_INFINITY;
+  let earliest: FetchErrorInfo | null = null;
+  for (const [page, error] of errors) {
+    if (page < earliestPage) {
+      earliestPage = page;
+      earliest = error;
+    }
+  }
+  return earliest;
+}
+
 /**
  * Fetches every page of the repository listing.
+ *
+ * GitHub's Link header names the last page, so pages 2..N do not depend on each
+ * other and are fetched concurrently: a 700-repository account needs eight
+ * requests, and following them one at a time cost one round trip each. When the
+ * header has no `last` link the function falls back to following `next`.
  *
  * The function resolves even for API failures so the caller can distinguish
  * "nothing fetched" from "some pages fetched": a failure after the first page
@@ -382,117 +427,152 @@ export async function fetchAllRepos(options: FetchAllOptions): Promise<FetchAllR
   const baseUrl = options.baseUrl ?? DEFAULT_API_BASE;
   const token = options.token ?? null;
   const mode: AuthMode = token ? 'authenticated' : 'public';
+  const concurrency = Math.max(1, Math.min(options.concurrency ?? DEFAULT_CONCURRENCY, 8));
 
-  let nextUrl: string | undefined = buildRepoListUrl(options.owner, mode, baseUrl, perPage);
+  const firstUrl = buildRepoListUrl(options.owner, mode, baseUrl, perPage);
+  const ownerLower = options.owner.toLowerCase();
   const seen = new Map<number, Repo>();
+  const pageErrors = new Map<number, FetchErrorInfo>();
   let pagesFetched = 0;
 
-  while (nextUrl !== undefined) {
-    if (pagesFetched >= maxPages) {
-      return {
-        repos: [...seen.values()],
-        pagesFetched,
-        partial: true,
-        error: {
-          kind: 'max-pages',
-          message: t('apiMaxPages', maxPages),
-        },
-      };
-    }
+  const request = (url: string): Promise<Response> =>
+    requestWithRetry({
+      url,
+      token,
+      fetchImpl,
+      sleep,
+      now,
+      signal: options.signal,
+      maxRetries,
+      maxWaitMs,
+    });
 
-    throwIfAborted(options.signal);
-
-    const currentUrl: string = nextUrl;
-    let response: Response;
-    try {
-      response = await requestWithRetry({
-        url: currentUrl,
-        token,
-        fetchImpl,
-        sleep,
-        now,
-        signal: options.signal,
-        maxRetries,
-        maxWaitMs,
-      });
-    } catch (error) {
-      if (error instanceof AbortError) throw error;
-      const info = toFetchError(error);
-      if (pagesFetched > 0) {
-        return { repos: [...seen.values()], pagesFetched, partial: true, error: info };
-      }
-      return { repos: [], pagesFetched, partial: false, error: info };
-    }
-
-    let payload: unknown;
-    try {
-      payload = await response.json();
-    } catch {
-      const info: FetchErrorInfo = {
-        kind: 'invalid-response',
-        message: t('apiInvalidResponse'),
-      };
-      if (pagesFetched > 0) {
-        return { repos: [...seen.values()], pagesFetched, partial: true, error: info };
-      }
-      return { repos: [], pagesFetched, partial: false, error: info };
-    }
-
+  /** Adds one page payload; returns an error when its shape is unusable. */
+  const collect = (payload: unknown): FetchErrorInfo | null => {
     if (!Array.isArray(payload)) {
-      const info: FetchErrorInfo = {
-        kind: 'invalid-response',
-        message: t('apiUnexpectedShape'),
-      };
-      if (pagesFetched > 0) {
-        return { repos: [...seen.values()], pagesFetched, partial: true, error: info };
-      }
-      return { repos: [], pagesFetched, partial: false, error: info };
+      return { kind: 'invalid-response', message: t('apiUnexpectedShape') };
     }
-
-    pagesFetched += 1;
-    const ownerLower = options.owner.toLowerCase();
     for (const raw of payload) {
       const repo = normalizeRepo(raw);
       if (!repo) continue;
       if (repo.owner.toLowerCase() !== ownerLower) continue;
       if (!seen.has(repo.id)) seen.set(repo.id, repo);
     }
+    return null;
+  };
 
-    const links = parseLinkHeader(response.headers.get('link'));
-    const next = links.next;
-    const hasMore = typeof next === 'string' && next !== currentUrl;
-    options.onPage?.({ page: pagesFetched, received: seen.size, hasMore });
-
-    if (!hasMore) {
-      if (typeof next === 'string' && next === currentUrl) {
-        return {
-          repos: [...seen.values()],
-          pagesFetched,
-          partial: true,
-          error: {
-            kind: 'invalid-link',
-            message: t('apiLinkRepeat'),
-          },
-        };
-      }
-      nextUrl = undefined;
-      break;
+  /** Fetches one page; returns its response for the Link header, or null. */
+  const loadPage = async (page: number, url: string): Promise<Response | null> => {
+    let response: Response;
+    try {
+      response = await request(url);
+    } catch (error) {
+      if (error instanceof AbortError) throw error;
+      pageErrors.set(page, toFetchError(error));
+      return null;
     }
 
-    if (!isSameOriginUrl(next, baseUrl)) {
-      return {
-        repos: [...seen.values()],
-        pagesFetched,
-        partial: true,
-        error: {
-          kind: 'invalid-link',
-          message: t('apiLinkHost'),
-        },
-      };
+    let payload: unknown;
+    try {
+      payload = await response.json();
+    } catch {
+      pageErrors.set(page, { kind: 'invalid-response', message: t('apiInvalidResponse') });
+      return null;
     }
-    nextUrl = next;
+
+    const shapeError = collect(payload);
+    if (shapeError) {
+      pageErrors.set(page, shapeError);
+      return null;
+    }
+
+    pagesFetched += 1;
+    options.onPage?.({ page, received: seen.size, hasMore: true });
+    return response;
+  };
+
+  const failed = (error: FetchErrorInfo): FetchAllResult => ({
+    repos: [...seen.values()],
+    pagesFetched,
+    partial: true,
+    error,
+  });
+
+  let firstResponse: Response;
+  try {
+    firstResponse = await request(firstUrl);
+  } catch (error) {
+    if (error instanceof AbortError) throw error;
+    return { repos: [], pagesFetched: 0, partial: false, error: toFetchError(error) };
   }
 
+  let firstPayload: unknown;
+  try {
+    firstPayload = await firstResponse.json();
+  } catch {
+    return {
+      repos: [],
+      pagesFetched: 0,
+      partial: false,
+      error: { kind: 'invalid-response', message: t('apiInvalidResponse') },
+    };
+  }
+
+  const firstShape = collect(firstPayload);
+  if (firstShape) {
+    return { repos: [], pagesFetched: 0, partial: false, error: firstShape };
+  }
+  pagesFetched = 1;
+  options.onPage?.({ page: 1, received: seen.size, hasMore: true });
+
+  const links = parseLinkHeader(firstResponse.headers.get('link'));
+  const lastPage = pageNumber(links.last);
+
+  if (lastPage === null) {
+    // No total in the header: walk `next` exactly as GitHub hands it out.
+    let current = firstUrl;
+    let next = links.next;
+    while (next) {
+      if (pagesFetched >= maxPages) {
+        return failed({ kind: 'max-pages', message: t('apiMaxPages', maxPages) });
+      }
+      if (next === current) {
+        return failed({ kind: 'invalid-link', message: t('apiLinkRepeat') });
+      }
+      if (!isSameOriginUrl(next, baseUrl)) {
+        return failed({ kind: 'invalid-link', message: t('apiLinkHost') });
+      }
+      current = next;
+      const response = await loadPage(pagesFetched + 1, next);
+      if (!response) {
+        return failed(earliestError(pageErrors) ?? { kind: 'unknown', message: t('errUnexpectedResponse') });
+      }
+      next = parseLinkHeader(response.headers.get('link')).next;
+    }
+    return { repos: [...seen.values()], pagesFetched, partial: false, error: null };
+  }
+
+  const totalPages = Math.min(lastPage, maxPages);
+  const queue: number[] = [];
+  for (let page = 2; page <= totalPages; page += 1) queue.push(page);
+
+  let cursor = 0;
+  const worker = async (): Promise<void> => {
+    for (;;) {
+      const index = cursor;
+      cursor += 1;
+      if (index >= queue.length) return;
+      const page = queue[index];
+      await loadPage(page, withPage(firstUrl, page));
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(concurrency, queue.length) }, worker));
+
+  const pageError = earliestError(pageErrors);
+  if (pageError) return failed(pageError);
+  if (lastPage > maxPages) {
+    return failed({ kind: 'max-pages', message: t('apiMaxPages', maxPages) });
+  }
   return { repos: [...seen.values()], pagesFetched, partial: false, error: null };
 }
 
