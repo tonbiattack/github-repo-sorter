@@ -263,7 +263,7 @@ treating creation, forks, and pushes as the same kind of activity.
 - [x] ZIP 直下に `manifest.json`
 - [x] `_locales/en` / `_locales/ja` とアイコン 4 サイズを同梱
 - [x] 実行時不要なファイル（`src`、テスト、スクリーンショット、`node_modules`）が無い
-- [x] `manifest.json` の `version` と `package.json` が一致（0.3.2）
+- [x] `manifest.json` の `version` と `package.json` が一致（0.3.3）
 - [x] `default_locale: en` と `__MSG_*__` が解決されることを実ブラウザで確認
 
 ### 審査リスク
@@ -318,6 +318,25 @@ Fixed an error after GitHub's in-page tab navigation or a fork: "Could not verif
 
 ```
 Large repository lists now load with parallel page requests, so the sorted list appears sooner.
+```
+## 更新 0.3.3（2026-11-29）
+
+- 対象: `release/github-repo-sorter-0.3.3.zip`
+- 内容: 再訪時は前回の一覧を即表示し、背後で更新するようにしました（ブラウザのセッション領域＝メモリのみ使用）。ページ取得の並列数を 8 に増やし、コンテンツスクリプトの注入も早めました。権限・データ申告に変更なし（保存先はメモリのみ）。
+- ストア URL: <https://chromewebstore.google.com/detail/github-repo-sorter/kdfckoloaojcpjpabbcjlbiekiafdmom>
+
+「What's new」欄の文案:
+
+日本語:
+
+```
+再訪時は前回の一覧をすぐ表示し、背後で最新に更新します。ページ取得の並列化も強化し、表示までの待ち時間を短縮しました。
+```
+
+英語:
+
+```
+Revisits now show the previous list immediately and refresh in the background. Page fetching is more parallel, so the list appears sooner.
 ```
 ## 未解決事項
 

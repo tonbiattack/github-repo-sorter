@@ -473,7 +473,7 @@ export class SorterApp {
     });
   }
 
-  private async fetch(options: { force?: boolean; authMode?: AuthMode } = {}): Promise<void> {
+  private async fetch(options: { force?: boolean; authMode?: AuthMode; silent?: boolean } = {}): Promise<void> {
     const state = this.state;
     if (!state || state.settings.view === 'standard') return;
     // A queued fetch can outlive a Turbo navigation; never request data for a
@@ -483,10 +483,15 @@ export class SorterApp {
     const requestId = crypto.randomUUID();
     this.requestId = requestId;
     const generation = this.generation;
-    state.loading = true;
-    state.error = null;
-    state.progress = null;
-    this.render();
+    // A background refresh keeps the visible list; only a foreground fetch
+    // replaces it with the loading state.
+    const silent = options.silent === true && state.data !== null;
+    if (!silent) {
+      state.loading = true;
+      state.error = null;
+      state.progress = null;
+      this.render();
+    }
     const request: FetchRequest = {
       channel: CHANNEL, type: 'fetch', requestId, owner: state.owner,
       force: options.force === true, pageUrl: window.location.href,
@@ -496,13 +501,17 @@ export class SorterApp {
     if (generation !== this.generation || this.requestId !== requestId || !this.state || !this.isCustomActive()) return;
     this.requestId = null;
     this.state.loading = false;
-    if (!response) this.state.error = { kind: 'unknown', message: t('errNoResponse') };
-    else if (!response.ok) this.state.error = response.error;
-    else if (response.kind === 'fetch') {
+    if (!response) {
+      if (!silent) this.state.error = { kind: 'unknown', message: t('errNoResponse') };
+    } else if (!response.ok) {
+      if (!silent) this.state.error = response.error;
+    } else if (response.kind === 'fetch') {
       this.state.data = response.data;
       this.state.page = 1;
-    } else this.state.error = { kind: 'unknown', message: t('errUnexpectedResponse') };
-    if (this.state.error) this.state.data = null;
+      // A stale snapshot is already on screen: refresh it in the background.
+      if (!options.force && response.data.stale === true) void this.fetch({ force: true, silent: true });
+    } else if (!silent) this.state.error = { kind: 'unknown', message: t('errUnexpectedResponse') };
+    if (!silent && this.state.error) this.state.data = null;
     if (this.native && !this.state.error) {
       this.state.query = this.native.search.value;
       const type = typeFilterFromNative(checkedValue(this.native.type, 'type'));
